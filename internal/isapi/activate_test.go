@@ -6,6 +6,7 @@ import (
 	"crypto/aes"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 )
 
 // fakeCamera plays the device side of the ISAPI activation exchange.
@@ -203,5 +205,138 @@ func TestEncryptPasswordKnownAnswer(t *testing.T) {
 	block.Decrypt(plain[16:], ct[16:])
 	if string(plain[:16]) != sk[:16] || string(bytes.TrimRight(plain[16:], "\x00")) != "Abcd1234" {
 		t.Fatalf("plaintext = %q", plain)
+	}
+}
+
+// serve returns a server that answers every request with code and body.
+func serve(t *testing.T, code int, body string) *Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(code)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return New(srv.URL, Options{})
+}
+
+func TestActivatedErrors(t *testing.T) {
+	ctx := context.Background()
+	if _, err := serve(t, 200, "<ActivateStatus><Activated>maybe</Activated></ActivateStatus>").Activated(ctx); err == nil {
+		t.Error("odd Activated value accepted")
+	}
+	if _, err := serve(t, 404, "").Activated(ctx); !errors.Is(err, ErrNotFound) {
+		t.Errorf("404: %v", err)
+	}
+	if _, err := New("http://127.0.0.1:1", Options{}).Activated(ctx); err == nil {
+		t.Error("dial error swallowed")
+	}
+}
+
+func TestActivateChallengeErrors(t *testing.T) {
+	ctx := context.Background()
+	cases := map[string]*Client{
+		"http error":  serve(t, 500, "nope"),
+		"no key":      serve(t, 200, "<Challenge></Challenge>"),
+		"bad base64":  serve(t, 200, "<Challenge><key>!!!</key></Challenge>"),
+		"bad hex":     serve(t, 200, "<Challenge><key>"+base64.StdEncoding.EncodeToString([]byte("zz"))+"</key></Challenge>"),
+		"not for key": serve(t, 200, "<Challenge><key>"+encodeHexB64([]byte("not encrypted to our key"))+"</key></Challenge>"),
+	}
+	for name, c := range cases {
+		if err := c.Activate(ctx, "Abcd1234"); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+func TestActivateRejectedByDevice(t *testing.T) {
+	cam := &fakeCamera{}
+	mux := http.NewServeMux()
+	h := cam.handler(t)
+	mux.Handle("/ISAPI/Security/challenge", h)
+	mux.HandleFunc("/ISAPI/System/activate", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "<ResponseStatus><subStatusCode>passwordStrengthError</subStatusCode></ResponseStatus>", http.StatusBadRequest)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	var se *StatusError
+	if err := New(srv.URL, Options{}).Activate(context.Background(), "Abcd1234"); !errors.As(err, &se) || se.StatusCode != 400 {
+		t.Fatalf("err = %v; want StatusError 400", err)
+	}
+}
+
+func TestDecodeChallengeNonUTF8SessionKey(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, rsaKeyBits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct, _ := rsa.EncryptPKCS1v15(rand.Reader, &key.PublicKey, []byte{0xff, 0xfe}) //nolint:staticcheck // device protocol
+	if _, err := decodeChallenge(key, encodeHexB64(ct)); !errors.Is(err, ErrBadSessionKey) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestEncryptPasswordBadSessionKey(t *testing.T) {
+	if _, err := encryptPassword("zz112233445566778899aabbccddeeff", "Abcd1234"); err == nil {
+		t.Error("non-hex session key accepted")
+	}
+	if _, err := encryptPassword("0011", "Abcd1234"); err == nil {
+		t.Error("short session key accepted")
+	}
+}
+
+func TestSetDHCPErrors(t *testing.T) {
+	ctx := context.Background()
+	var se *StatusError
+	if _, err := serve(t, 403, "").SetDHCP(ctx); !errors.As(err, &se) || se.StatusCode != 403 {
+		t.Errorf("403: %v", err)
+	}
+	if _, err := serve(t, 200, "<IPAddress><ipAddress>1.2.3.4</ipAddress></IPAddress>").SetDHCP(ctx); err == nil {
+		t.Error("missing addressingType accepted")
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ISAPI/System/Network/interfaces/1/ipAddress", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			http.Error(w, "bad", http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, "<IPAddress><addressingType>static</addressingType></IPAddress>")
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	if _, err := New(srv.URL, Options{}).SetDHCP(ctx); err == nil {
+		t.Error("PUT failure swallowed")
+	}
+	if _, err := serve(t, 500, "").AddressingType(ctx); err == nil {
+		t.Error("AddressingType error swallowed")
+	}
+}
+
+func TestDoRequestErrors(t *testing.T) {
+	c := New("http://127.0.0.1:1", Options{})
+	if _, err := c.do(context.Background(), "BAD METHOD", "/x", nil); err == nil {
+		t.Error("invalid method accepted")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = io.WriteString(w, "short")
+	}))
+	defer srv.Close()
+	if _, err := New(srv.URL, Options{}).do(context.Background(), http.MethodGet, "/", nil); err == nil {
+		t.Error("truncated body not reported")
+	}
+}
+
+func TestXMLTagUnclosed(t *testing.T) {
+	if got := xmlTag([]byte("<a>open"), "a"); got != "" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestActivateKeygenFailure(t *testing.T) {
+	orig := randReader
+	randReader = iotest.ErrReader(errors.New("no entropy"))
+	t.Cleanup(func() { randReader = orig })
+	if err := New("http://127.0.0.1:1", Options{}).Activate(context.Background(), "Abcd1234"); err == nil {
+		t.Error("keygen failure swallowed")
 	}
 }
