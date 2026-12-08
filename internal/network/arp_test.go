@@ -421,3 +421,17 @@ func TestPingHost(t *testing.T) {
 		})
 	}
 }
+
+func TestParseARPLineProcNetARP(t *testing.T) {
+	header := "IP address       HW type     Flags       HW address            Mask     Device"
+	if ip, mac := ParseARPLine(header); ip != "" || mac != "" {
+		t.Errorf("header parsed as %q %q", ip, mac)
+	}
+	ip, mac := ParseARPLine("10.110.112.7     0x1         0x2         54:8c:81:c7:72:a7     *        eth0")
+	if ip != "10.110.112.7" || mac != "54:8c:81:c7:72:a7" {
+		t.Errorf("got %q %q", ip, mac)
+	}
+	if !IsHikvisionMAC(mac) {
+		t.Errorf("%s not recognised as Hikvision", mac)
+	}
+}

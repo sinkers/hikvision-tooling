@@ -40,6 +40,8 @@ var HikvisionOUIs = []string{
 	"18:68:cb",
 	"44:47:cc",
 	"e4:24:6c",
+	"54:8c:81", // IPC-T289H-MU, seen 2026-12 (device answered SADP as Hikvision)
+	"08:3b:c1", // IPC-T289H-MU, seen 2026-12 (device answered SADP as Hikvision)
 }
 
 // GetARPTable reads the system ARP table
