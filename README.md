@@ -14,6 +14,15 @@
 [9]: https://app.fossa.io/api/projects/git%2Bgithub.com%2Fcameronnewman%2Fhikvision-tooling.svg?type=shield
 [10]: https://app.fossa.io/projects/git%2Bgithub.com%2Fcameronnewman%2Fhikvision-tooling?ref=badge_shield
 
+> **Fork note (sinkers/hikvision-tooling).** This fork adds encrypted
+> activation over ISAPI (`sadp isapi activate`), `sadp isapi dhcp` and
+> `sadp isapi reboot`, and `sadp provision` for activating a batch of
+> factory-fresh cameras that all share the default IP. It also reads the Linux
+> ARP table from `/proc/net/arp` (no `arp` binary needed) and recognises two
+> more Hikvision MAC prefixes. Tested against IPC-T289H-MU on firmware
+> V5.7.18, where the plain-text SADP `activate` command is rejected.
+> Upstream: [cameronnewman/hikvision-tooling](https://github.com/cameronnewman/hikvision-tooling).
+
 A cross-platform command-line tool for discovering and managing Hikvision
 devices on your network using the SADP (Search Active Devices Protocol)
 and ARP-based discovery methods.
@@ -147,6 +156,61 @@ Example:
 ```bash
 HIKVISION_USERNAME=admin HIKVISION_PASSWORD=xxxxx sadp isapi info 192.168.1.64
 ```
+
+#### `isapi activate`, `isapi dhcp`, `isapi reboot` - Set Up a Device
+
+Current firmware rejects the plain-text SADP `activate` command. `sadp isapi
+activate` uses the device's own key exchange instead: it sends an RSA-1024
+public key to `/ISAPI/Security/challenge`, decrypts the session key the device
+returns, and sends the password AES-encrypted to `/ISAPI/System/activate`. It
+sends nothing until the session key decrypts to the expected 32 hex
+characters, then logs in with the new password to prove it took.
+
+These commands read the password from `HIKVISION_PASSWORD` or, with
+`--password-stdin`, from the first line of stdin. They never take it as a
+flag, so it does not show in the process list. The username defaults to
+`admin`.
+
+```bash
+# Activate one device and check the login
+op read "op://Vault/Cameras/password" | sadp isapi activate --password-stdin 192.168.1.64
+
+# Switch to DHCP and reboot so it takes effect
+HIKVISION_PASSWORD=... sadp isapi dhcp --reboot 192.168.1.64
+
+sadp isapi reboot 10.0.0.12
+```
+
+Passwords must be 8 to 16 characters (the device's limit).
+
+#### `provision` - Activate a Batch on the Shared Factory IP
+
+Factory-fresh cameras all sit on the same address (usually `192.168.1.64`), so
+plain HTTP cannot tell them apart. `sadp provision` finds every inactive device
+with SADP, then for each one adds a temporary address for this host in the
+devices' subnet and pins the neighbour (ARP) entry for the shared IP to that
+device's MAC, so each request reaches exactly one camera. It activates the
+device, optionally moves it to DHCP and reboots it, and removes everything it
+added on exit. All devices get the same password.
+
+Linux only (it uses `ip` from iproute2), and it must run as root.
+
+```bash
+# See what it would do
+sadp provision --iface eth0 --dry-run
+
+# Activate all, move them to DHCP
+op read "op://Vault/Cameras/password" |
+  sudo sadp provision --iface eth0 --password-stdin --dhcp
+
+# Only some devices
+sudo sadp provision --iface eth0 --password-stdin \
+  --mac 54:8C:81:C7:72:A7,08:3B:C1:AB:57:12
+```
+
+Options: `--local-addr` overrides the temporary address (default `.253` of the
+devices' subnet), `--sadp-timeout` sets discovery time and `--timeout` the
+per-request timeout.
 
 #### `send` - SADP Commands
 
