@@ -84,6 +84,8 @@ func Run(args []string) error {
 		return ISAPICmd(args[1:])
 	case "provision":
 		return ProvisionCmd(args[1:])
+	case "dahua":
+		return DahuaCmd(args[1:])
 	case "help", "--help", "-h":
 		PrintUsage()
 		return nil
@@ -112,6 +114,7 @@ func PrintUsage() {
 	out("  isapi dhcp <HOST>       Switch a device to DHCP (--reboot to apply)")
 	out("  isapi reboot <HOST>     Reboot a device")
 	out("  provision          Activate every inactive device, even on a shared factory IP (Linux, root)")
+	out("  dahua init <HOST>  Initialise a factory-fresh Dahua camera (encrypted DevInit), optional --dhcp")
 	out("")
 	out("Environment Variables:")
 	out("  DISCOVERY_WORKERS   Number of concurrent workers (default: 100)")

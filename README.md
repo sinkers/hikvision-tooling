@@ -20,7 +20,8 @@
 > factory-fresh cameras that all share the default IP. It also reads the Linux
 > ARP table from `/proc/net/arp` (no `arp` binary needed) and recognises two
 > more Hikvision MAC prefixes. Tested against IPC-T289H-MU on firmware
-> V5.7.18, where the plain-text SADP `activate` command is rejected.
+> V5.7.18, where the plain-text SADP `activate` command is rejected, and adds
+> `sadp dahua init` for factory-fresh Dahua cameras.
 > Upstream: [cameronnewman/hikvision-tooling](https://github.com/cameronnewman/hikvision-tooling).
 
 A cross-platform command-line tool for discovering and managing Hikvision
@@ -211,6 +212,23 @@ sudo sadp provision --iface eth0 --password-stdin \
 Options: `--local-addr` overrides the temporary address (default `.253` of the
 devices' subnet), `--sadp-timeout` sets discovery time and `--timeout` the
 per-request timeout.
+
+#### `dahua init` - Initialise a Dahua Camera
+
+Factory-fresh Dahua cameras sit on `192.168.1.108` with no password.
+`sadp dahua init` uses the camera's own web-UI protocol: it reads the device's
+RSA key (`Security.getEncryptInfo`), wraps a random key with it and sends the
+AES-encrypted admin account to `DevInit.account`. It then logs in to prove the
+password took. With `--dhcp` it logs in over RPC2 and turns on DHCP for
+`eth0`; the camera moves to its DHCP address straight away.
+
+```bash
+op read "op://Vault/Cameras/password" |
+  sadp dahua init --password-stdin --dhcp 192.168.1.108
+```
+
+Dahua passwords are 8 to 32 characters with at least two character types.
+Tested on DH-IPC-PDW3849-A180-AS-PV-ANZ, firmware 3.140.
 
 #### `send` - SADP Commands
 
